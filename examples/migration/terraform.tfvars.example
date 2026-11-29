@@ -1,0 +1,6 @@
+# Use absolute paths, including ca_file paths in migration.json.
+config_file = "../../migration.json"
+plan_file   = "../../orders.migration-plan.json"
+
+# Leave empty when first importing topology. Populate after producers/consumers stop.
+# queue_baselines = { orders = 1200, "orders.retry" = 0 }

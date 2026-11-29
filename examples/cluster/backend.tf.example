@@ -1,0 +1,11 @@
+# Copy to backend.tf in the root you are deploying and set its unique state key.
+# Supply AWS credentials using your deployment role. The state bucket must already exist.
+terraform {
+  backend "s3" {
+    bucket       = "replace-with-your-versioned-state-bucket"
+    key          = "rabbitmq/green/infrastructure.tfstate"
+    region       = "eu-west-1"
+    encrypt      = true
+    use_lockfile = true
+  }
+}

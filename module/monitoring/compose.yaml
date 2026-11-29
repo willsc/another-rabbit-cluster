@@ -1,0 +1,29 @@
+services:
+  prometheus:
+    image: prom/prometheus:v3.15.0@sha256:efd719c99d83b060d9daefdcf00360461adf279f45ef5391f8d111892118753e
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:?}:9090"
+    volumes:
+      - ./config/prometheus:/etc/prometheus:ro
+      - ./alerts.yml:/etc/rmq-alerts.yml:ro
+      - ${MONITORING_DATA:-/srv/rmq-monitoring}/prometheus:/prometheus
+  grafana:
+    image: grafana/grafana:13.2.4@sha256:dbbc38ea21103cefb50396340cd88afec779c7e070b0a7bf5a75b4ce46651d3f
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/admin-password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:?}:3000"
+    volumes:
+      - ./config/provisioning:/etc/grafana/provisioning:ro
+      - ./config/admin-password:/run/secrets/admin-password:ro
+      - ./rabbitmq.json:/etc/rmq-dashboards/rabbitmq.json:ro
+      - ${MONITORING_DATA:-/srv/rmq-monitoring}/grafana:/var/lib/grafana

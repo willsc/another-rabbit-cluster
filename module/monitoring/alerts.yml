@@ -1,0 +1,17 @@
+groups:
+  - name: rabbitmq
+    rules:
+      - alert: RabbitMQBrokerUnreachable
+        expr: up{job="rabbitmq"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Prometheus cannot scrape {{ $labels.instance }} in {{ $labels.cluster }}'
+      - alert: RabbitMQScrapeMajorityLost
+        expr: sum by (cluster) (up{job="rabbitmq"}) <= count by (cluster) (up{job="rabbitmq"}) / 2
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'A majority of RabbitMQ scrape targets is unavailable in {{ $labels.cluster }}'

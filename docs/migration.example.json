@@ -1,0 +1,20 @@
+{
+  "blue": {
+    "tls_enabled": true,
+    "management": "https://rabbit-admin.old.example.net:15671",
+    "ca_file": "blue-ca.pem",
+    "api_user": "migration-auditor",
+    "vhost": "orders",
+    "amqp_host": "rabbit.old.example.net",
+    "amqp_port": 5671,
+    "shovel_user": "migration-reader"
+  },
+  "green": {
+    "tls_enabled": true,
+    "management": "https://ui.rmq-prod.internal",
+    "ca_file": "green-ca.pem",
+    "api_user": "migration-operator",
+    "vhost": "orders",
+    "shovel_user": "migration-writer"
+  }
+}
