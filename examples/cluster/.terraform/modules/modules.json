@@ -1,1 +1,0 @@
-{"Modules":[{"Key":"","Source":"","Dir":"."},{"Key":"rabbitmq","Source":"../../module","Dir":"../../module"},{"Key":"test.tests.caller.two_clusters_in_one_caller","Source":"../../tests/fixtures/caller","Dir":"../../tests/fixtures/caller"},{"Key":"test.tests.caller.two_clusters_in_one_caller.cluster","Source":"../../../module","Dir":"../../module"}]}

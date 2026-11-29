@@ -4,3 +4,6 @@ plan_file   = "../../orders.migration-plan.json"
 
 # Leave empty when first importing topology. Populate after producers/consumers stop.
 # queue_baselines = { orders = 1200, "orders.retry" = 0 }
+
+# Optional. Seconds to wait for each confirmed queue transfer (minimum 5).
+# transfer_timeout_seconds = 1800

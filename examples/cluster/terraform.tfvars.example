@@ -1,24 +1,43 @@
-region                   = "eu-west-1"
-name                     = "rmq-prod"
-node_count               = 3
-multi_az                 = true
-tls_enabled              = true
-vpc_cidr                 = "10.84.0.0/16"
-use_prefixed_ports       = false
+# Copy to terraform.tfvars and edit. terraform.tfvars is git-ignored; never commit it.
+# Commented inputs fall back to the module defaults in ../../module/variables.tf.
+# Do not put secrets here. The module generates credentials in Secrets Manager.
+
+# Cluster identity, placement and transport
+region             = "eu-west-1"
+name               = "rmq-prod"
+node_count         = 3
+multi_az           = true
+tls_enabled        = true
+vpc_cidr           = "10.84.0.0/16"
+use_prefixed_ports = false
+# Optional. Values must belong to the selected region. Retain AZ order after deployment.
+# availability_zones = ["eu-west-1a", "eu-west-1b", "eu-west-1c"]
+
+# Sizing
 broker_instance_type     = "m7i.large"
 monitoring_instance_type = "t3.medium"
+data_gib                 = 100
 # Optional. Resize a specific broker, or omit for a uniform fleet.
 # broker_instance_type_overrides = { rmq-2 = "m7i.xlarge" }
 
-# Optional. Values must belong to the selected region. Retain AZ order after deployment.
-# availability_zones = ["eu-west-1a", "eu-west-1b", "eu-west-1c"]
+# Optional. Pin a different RabbitMQ management image by SHA-256 digest.
+# rabbitmq_image = "rabbitmq:4.4.1-management@sha256:61f90c401a5b5ed2486771973ea92ad66046471eacab9c9149f1a6e091c91677"
+
+# Optional. Additional AWS resource tags.
+# tags = { Team = "messaging" }
+
+# Optional internal client access and alerting
 # ui_client_cidrs    = ["10.0.1.10/32"]
 # amqps_client_cidrs = ["10.0.1.10/32"]
 # alarm_action_arns  = ["arn:aws:sns:eu-west-1:123456789012:oncall"]
-# Optional private migration path (same account and region, non-overlapping VPCs)
-# source_network = { vpc_id = "vpc-0123456789abcdef0", cidr = "10.24.0.0/16" }
+
+# Optional private migration path (same account and region, non-overlapping VPCs).
+# source_amqps_port: 5671 for TLS, 5672 for plaintext, 15671/15672 with prefixed ports.
+# source_network     = { vpc_id = "vpc-0123456789abcdef0", cidr = "10.24.0.0/16" }
+# source_amqps_cidrs = ["10.25.0.0/24"]
+# source_amqps_port  = 5671
 # For a privately issued source certificate use TF_VAR_migration_source_ca_pem
-# or a migration_source_ca_pem PEM heredoc in this file.
+# or a migration_source_ca_pem PEM heredoc in this file (public CA only).
 
 # Omit for an internal-only cluster. Replace the zone and source networks.
 # public_access = {

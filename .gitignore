@@ -1,0 +1,42 @@
+# Terraform working directories and caches
+.terraform/
+crash.log
+crash.*.log
+
+# Terraform state can contain account IDs, resource IDs and secret values
+*.tfstate
+*.tfstate.*
+
+# Saved plans embed resolved variable values, including sensitive ones
+*.tfplan
+*.tfplan.json
+
+# Deployment-specific inputs. Commit the *.tfvars.example templates instead.
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+
+# Local overrides and the backend copied from backend.tf.example
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+backend.tf
+
+# Migration runner inputs and outputs (see docs/migration.md)
+/migration.json
+*.migration-plan.json
+
+# Key and certificate material
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local environment files
+.env
+.env.*
+
+# Python bytecode
+__pycache__/
+*.py[cod]
