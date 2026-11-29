@@ -106,10 +106,12 @@ variable "broker_instance_type_overrides" {
 
 variable "public_access" {
   type = object({
-    zone_name        = string
-    amqp_cidrs       = optional(set(string), [])
-    management_cidrs = optional(set(string), [])
-    monitoring_cidrs = optional(set(string), [])
+    zone_name          = string
+    certificate_source = optional(string, "acm")
+    certificate_arn    = optional(string)
+    amqp_cidrs         = optional(set(string), [])
+    management_cidrs   = optional(set(string), [])
+    monitoring_cidrs   = optional(set(string), [])
   })
   default = null
 }

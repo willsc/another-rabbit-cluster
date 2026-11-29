@@ -26,7 +26,7 @@ chgrp www-data "$password_file"
 chmod 0640 "$password_file"
 mv "$password_file" /etc/nginx/rmq-password
 
-# The public NLB presents the ACM certificate. This identity encrypts the backend hop.
+# The public NLB presents the public certificate to clients. This identity encrypts only the backend hop.
 if jq -e '.tls_enabled' /opt/rmq/node.json >/dev/null && [[ ! -s /etc/nginx/rmq.crt || ! -s /etc/nginx/rmq.key ]]; then
   openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=rmq-monitoring \
     -keyout /etc/nginx/rmq.key -out /etc/nginx/rmq.crt

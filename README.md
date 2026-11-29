@@ -46,7 +46,7 @@ For a single AZ, set **multi_az = false** and supply one AZ, or omit **availabil
 | `broker_instance_type`, `broker_instance_type_overrides`, `monitoring_instance_type` | Set the default broker size, per-broker sizes and monitoring host size. |
 | `data_gib`, `rabbitmq_image` | Encrypted gp3 capacity in GiB per broker and the digest-pinned RabbitMQ image. |
 | `amqps_client_cidrs`, `ui_client_cidrs` | Routed IPv4 sources allowed to reach each internal listener. |
-| `public_access` | Optional public Route 53 zone and separate IPv4 allowlists for AMQP, management and monitoring. Omit for internal-only access. |
+| `public_access` | Optional public Route 53 zone, public certificate source (ACM-issued, self-signed or imported) and separate IPv4 allowlists for AMQP, management and monitoring. Omit for internal-only access. |
 | `alarm_action_arns`, `tags` | Alert destinations and additional AWS resource tags. |
 | `source_network`, `source_amqps_cidrs`, `source_amqps_port`, `migration_source_ca_pem` | Connectivity and CA trust for migration from the source cluster. |
 
@@ -81,9 +81,38 @@ public_access = {
 }
 ~~~
 
-For a cluster named `rmq-prod`, Terraform creates `rmq-prod.example.com` and a public NLB in the selected AZs. Each allowlist defaults to empty. In TLS mode Terraform also requests a regional ACM certificate, creates its DNS validation record, and configures TLS on the public listeners and their backend connections. Allow the deployment identity to manage ACM certificates and records in that public zone. Keep the validation record for certificate renewal. With `tls_enabled = false`, public connections use plaintext, including credentials. [AWS Network Load Balancer listeners](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-listeners.html)
+For a cluster named `rmq-prod`, Terraform creates `rmq-prod.example.com` and a public NLB in the selected AZs. Each allowlist defaults to empty. In TLS mode the public listeners terminate TLS with the certificate selected below and re-encrypt the backend connections. Allow the deployment identity to manage ACM certificates and records in that public zone. With `tls_enabled = false`, public connections use plaintext, including credentials, and the certificate settings are ignored. [AWS Network Load Balancer listeners](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-listeners.html)
 
-After apply, run `terraform output -json public_endpoints` in the cluster example. Use the returned AMQP URI and management URL with your RabbitMQ login. Public Prometheus uses HTTP Basic authentication with the credentials referenced by `prometheus_secret_arn`. The same credentials authorize each URL in `broker_metrics`, so external scrapers can target every broker individually. Grafana uses its own login, initially supplied by `grafana_secret_arn`. The standard and prefixed ports above apply to all public listeners.
+### Public certificate
+
+Set `certificate_source` in `public_access` to choose the certificate the public NLB presents. All three modes serve `<name>.<zone_name>`.
+
+| `certificate_source` | Certificate | Clients trust | Renewal |
+| --- | --- | --- | --- |
+| `acm` (default) | Amazon-issued, validated by a DNS record that Terraform creates in the zone | Public trust stores | Automatic while the validation record remains |
+| `self_signed` | Issued by the cluster's private CA, which also signs the broker certificates | The cluster CA from the admin secret | `renew-leaf.py public` reimports under the same ARN |
+| `imported` | The ACM certificate at `certificate_arn`, from any CA, including a self-signed certificate | The CA that issued it | Reimport into the same ARN before it expires |
+
+~~~hcl
+public_access = {
+  zone_name          = "example.com"
+  certificate_source = "self_signed"
+  amqp_cidrs         = ["198.51.100.0/24"]
+}
+~~~
+
+For `self_signed`, the initializer issues an RSA 2048 certificate from the cluster CA, stores it in Secrets Manager and imports it into ACM with the AWS CLI. Terraform reads only the certificate's public half and its ARN, so state never holds the private key. This CA is not publicly trusted. [Export it](#connect-and-verify) and add it to each client's trust store, including the browsers used for the management UI and Grafana. Clients that already trust the cluster CA for the private endpoints accept the public hostname without changes. Switching to another source or removing public access deletes the imported certificate once the listeners release it.
+
+For `imported`, supply a certificate for `<name>.<zone_name>` that is already in ACM in the deployment region. NLB TLS listeners accept RSA keys up to 3072 bits and ECDSA P-256, P-384 and P-521 keys. To import a certificate from your own CA or a self-signed one, run the command below. Omit `--certificate-chain` for a self-signed certificate.
+
+~~~bash
+aws acm import-certificate --region eu-west-1 --certificate fileb://cert.pem \
+  --private-key fileb://key.pem --certificate-chain fileb://chain.pem
+~~~
+
+ACM renews only the certificates it issues. For `self_signed` and `imported`, a CloudWatch alarm notifies **alarm_action_arns** 30 days before the public certificate expires. [Renewal procedure](docs/operations.md#rolling-maintenance-and-tls) · [ACM import prerequisites](https://docs.aws.amazon.com/acm/latest/userguide/import-certificate-prerequisites.html)
+
+After apply, run `terraform output -json public_endpoints` in the cluster example. It also reports `certificate_source` and `certificate_arn`. Use the returned AMQP URI and management URL with your RabbitMQ login. Public Prometheus uses HTTP Basic authentication with the credentials referenced by `prometheus_secret_arn`. The same credentials authorize each URL in `broker_metrics`, so external scrapers can target every broker individually. Grafana uses its own login, initially supplied by `grafana_secret_arn`. The standard and prefixed ports above apply to all public listeners.
 
 The private endpoints, per-node scrapes and SSM tunnels are also available in public mode. Enabling or disabling public access replaces the monitoring instance to install or remove its public proxy and reattaches its data disk. Expect a brief interruption to monitoring and tunnels. To return to internal-only access, remove the block and apply the reviewed plan.
 
@@ -127,7 +156,7 @@ If your existing module block points to the repository root, add `/module` to a 
 
 If you previously applied the standalone root, point the example at the **same** backend, key and workspace, and retain the same inputs. Its [state moves](examples/cluster/moved.tf) map existing resources under **module.rabbitmq**. Review the plan for moves and investigate any unexpected replacement before applying. A custom module label requires matching addresses in those moves.
 
-The default broker image pins RabbitMQ 4.4.1 and its Erlang runtime by digest. The initializer creates a private cluster CA, one TLS key per node, an Erlang cookie and separate admin, monitoring and smoke-test credentials. It writes secret values directly to Secrets Manager. Terraform state, outputs and EC2 user data contain references and public configuration. Each broker can read its own runtime secret. The monitoring host can read its smoke-test and Grafana credentials and, in public mode, its Prometheus credentials. Access to the CA signing secret is reserved for PKI operators. [RabbitMQ release lifecycle](https://www.rabbitmq.com/release-information)
+The default broker image pins RabbitMQ 4.4.1 and its Erlang runtime by digest. The initializer creates a private cluster CA, one TLS key per node, an Erlang cookie and separate admin, monitoring and smoke-test credentials. With a `self_signed` public certificate it also issues that certificate and imports it into ACM. It writes secret values directly to Secrets Manager. Terraform state, outputs and EC2 user data contain references and public configuration. Each broker can read its own runtime secret. The monitoring host can read its smoke-test and Grafana credentials and, in public mode, its Prometheus credentials. Access to the CA signing secret is reserved for PKI operators. [RabbitMQ release lifecycle](https://www.rabbitmq.com/release-information)
 
 ## Choose EC2 instance types
 

@@ -40,9 +40,15 @@ data_gib                 = 100
 # or a migration_source_ca_pem PEM heredoc in this file (public CA only).
 
 # Omit for an internal-only cluster. Replace the zone and source networks.
+# With TLS, certificate_source selects the public certificate:
+#   "acm"         Amazon-issued and auto-renewed, validated through the zone (default)
+#   "self_signed" issued by the cluster's private CA. Clients trust the CA in the admin secret.
+#   "imported"    an existing ACM certificate_arn in this region from any CA, including self-signed
 # public_access = {
-#   zone_name        = "example.com"
-#   amqp_cidrs       = ["198.51.100.0/24"]
-#   management_cidrs = ["203.0.113.8/32"]
-#   monitoring_cidrs = ["203.0.113.8/32"]
+#   zone_name          = "example.com"
+#   certificate_source = "acm"
+#   amqp_cidrs         = ["198.51.100.0/24"]
+#   management_cidrs   = ["203.0.113.8/32"]
+#   monitoring_cidrs   = ["203.0.113.8/32"]
+#   # certificate_arn    = "arn:aws:acm:eu-west-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
 # }

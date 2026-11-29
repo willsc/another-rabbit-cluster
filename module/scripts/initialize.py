@@ -4,9 +4,12 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import secrets
 import subprocess
+import tempfile
 import time
+from pathlib import Path
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -14,8 +17,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 
-def issue(common_name, authority=None, names=()):
-    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+def issue(common_name, authority=None, names=(), key_size=3072, client_auth=True):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=key_size)
     now = dt.datetime.now(dt.timezone.utc)
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
     if authority:
@@ -33,9 +36,9 @@ def issue(common_name, authority=None, names=()):
                .add_extension(x509.KeyUsage(True, False, bool(authority), False, False,
                                             not authority, not authority, False, False), True))
     if authority:
+        usages = [ExtendedKeyUsageOID.SERVER_AUTH] + ([ExtendedKeyUsageOID.CLIENT_AUTH] if client_auth else [])
         builder = (builder.add_extension(x509.SubjectAlternativeName([x509.DNSName(n) for n in names]), False)
-                   .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH,
-                                                         ExtendedKeyUsageOID.CLIENT_AUTH]), False))
+                   .add_extension(x509.ExtendedKeyUsage(usages), False))
     pem = builder.sign(issuer_key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
     return pem.decode(), key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                           serialization.NoEncryption()).decode()
@@ -80,6 +83,86 @@ def aws(arn, action, *args, payload=None):
     return json.loads(result.stdout)
 
 
+def current(arn):
+    if aws(arn, "list-secret-version-ids").get("Versions"):
+        return json.loads(aws(arn, "get-secret-value")["SecretString"])
+    return None
+
+
+def put(arn, value):
+    aws(arn, "put-secret-value", "--secret-string", "file:///dev/stdin", payload=json.dumps(value))
+
+
+class AwsError(RuntimeError):
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
+
+def acm(region, action, *args, payload=None, missing_ok=False):
+    command = ["aws", "acm", action, "--region", region, "--output", "json", "--no-cli-pager", *args]
+    result = subprocess.run(command, input=payload, capture_output=True, text=True)
+    if result.returncode:
+        match = re.search(r"\(([A-Za-z]+)\)", result.stderr)
+        code = match.group(1) if match else None
+        if missing_ok and code == "ResourceNotFoundException":
+            return None
+        # Report only the error code. ACM messages can echo request fields.
+        raise AwsError(f"acm {action} failed ({code or 'unknown error'}); verify AWS credentials, region and ACM permissions", code)
+    return json.loads(result.stdout) if result.stdout.strip() else {}
+
+
+def same_certificate(first, second):
+    return (x509.load_pem_x509_certificate(first.encode()).fingerprint(hashes.SHA256()) ==
+            x509.load_pem_x509_certificate(second.encode()).fingerprint(hashes.SHA256()))
+
+
+def import_certificate(region, material, arn=None, tags=None):
+    """Import into ACM, or reimport into arn. The key travels only through stdin."""
+    key = serialization.load_pem_private_key(material["key"].encode(), password=None).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption())
+    with tempfile.TemporaryDirectory() as directory:
+        certificate, chain = Path(directory, "certificate.pem"), Path(directory, "chain.pem")
+        certificate.write_text(material["certificate"])
+        chain.write_text(material["chain"])
+        args = ["--certificate", f"fileb://{certificate}", "--certificate-chain", f"fileb://{chain}",
+                "--private-key", "fileb:///dev/stdin"]
+        if arn:
+            args += ["--certificate-arn", arn]  # ACM accepts tags only on the first import.
+        elif tags:
+            args += ["--tags", json.dumps([{"Key": k, "Value": v} for k, v in sorted(tags.items())])]
+        return acm(region, "import-certificate", *args, payload=key.decode())["CertificateArn"]
+
+
+def ensure_public_certificate(private_arn, public_arn, hostname, authority, tags=None, renew=False):
+    """Issue the public NLB identity from the cluster CA and keep ACM in step with it.
+
+    The private secret is the source of truth, including the ACM ARN. A new identity is issued on
+    renewal, a hostname change or a CA change, and reimported under the same ARN so the listeners
+    pick it up without a Terraform change. Terraform reads only the public secret. Reruns repair
+    an ACM certificate or public copy that differs from the private secret.
+    """
+    region = private_arn.split(":")[3]
+    material = current(private_arn)
+    if renew or not material or material.get("hostname") != hostname or material.get("chain") != authority["ca"]:
+        # NLB TLS listeners accept RSA keys up to 3072 bits. ACM reimports cannot change the key type or size.
+        cert, key = issue(hostname, authority, [hostname], key_size=2048, client_auth=False)
+        material = {"hostname": hostname, "certificate": cert, "chain": authority["ca"], "key": key,
+                    "certificate_arn": (material or {}).get("certificate_arn")}
+        put(private_arn, material)
+    arn = material.get("certificate_arn")
+    held = acm(region, "get-certificate", "--certificate-arn", arn, missing_ok=True) if arn else None
+    if not held or not same_certificate(held["Certificate"], material["certificate"]):
+        arn = import_certificate(region, material, arn if held else None, tags)
+        if arn != material.get("certificate_arn"):
+            material["certificate_arn"] = arn
+            put(private_arn, material)
+    public = {name: material[name] for name in ("hostname", "certificate", "chain", "certificate_arn")}
+    if current(public_arn) != public:
+        put(public_arn, public)
+    return public
+
+
 def existing_or_create(arn, factory):
     for _ in range(5):
         if aws(arn, "list-secret-version-ids").get("Versions"):
@@ -112,8 +195,14 @@ def main():
     existing_or_create(arns["grafana"], lambda: {"username": "admin", "password": secrets.token_urlsafe(32)})
     if "prometheus" in arns:
         existing_or_create(arns["prometheus"], lambda: {"username": "prometheus", "password": secrets.token_urlsafe(32)})
-    for node in sorted(arns.keys() - {"authority", "admin", "test", "grafana", "prometheus"}):
+    for node in sorted(key for key in arns if re.fullmatch(r"rmq-[0-9]+", key)):
         existing_or_create(arns[node], lambda: broker_material(node, domain, authority, accounts["admin"], accounts["test"]))
+    if "public-tls" in arns:
+        hostname = os.environ.get("RMQ_PUBLIC_HOSTNAME", "")
+        if not hostname:
+            raise SystemExit("RMQ_PUBLIC_HOSTNAME is required to issue the self-signed public certificate")
+        tags = json.loads(os.environ.get("RMQ_PUBLIC_TAGS") or "{}")
+        ensure_public_certificate(arns["public-tls"], arns["public-certificate"], hostname, authority, tags)
 
 
 if __name__ == "__main__":

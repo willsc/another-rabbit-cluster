@@ -10,28 +10,32 @@ data "aws_iam_policy_document" "ec2" {
 
 locals {
   monitoring_secret_keys = local.public_enabled ? ["grafana", "prometheus"] : ["grafana"]
+  # public-tls holds the self-signed public identity and key. public-certificate holds only its public half.
+  public_certificate_secret_keys = local.public_self_signed ? ["public-tls", "public-certificate"] : []
 }
 
 resource "aws_secretsmanager_secret" "material" {
   tags                    = local.cluster_tags
-  for_each                = setunion(keys(local.hosts), ["authority", "admin"], local.monitoring_secret_keys)
+  for_each                = setunion(keys(local.hosts), ["authority", "admin"], local.monitoring_secret_keys, local.public_certificate_secret_keys)
   name_prefix             = "${var.name}/${each.key}-"
   recovery_window_in_days = 30
 }
 
 # AWS stores the secret values. Terraform passes only resource identifiers.
 resource "terraform_data" "initialize" {
-  triggers_replace = {
+  triggers_replace = merge({
     secrets = { for key, secret in aws_secretsmanager_secret.material : key => secret.arn }
     domain  = local.domain
-  }
+  }, { for key, value in { public_hostname = local.public_hostname } : key => value if local.public_self_signed })
   provisioner "local-exec" {
     command     = "python3 scripts/initialize.py"
     working_dir = path.module
     environment = {
-      RMQ_SECRET_ARNS = jsonencode(self.triggers_replace.secrets)
-      RMQ_DOMAIN      = local.domain
-      AWS_REGION      = data.aws_region.current.region
+      RMQ_SECRET_ARNS     = jsonencode(self.triggers_replace.secrets)
+      RMQ_DOMAIN          = local.domain
+      RMQ_PUBLIC_HOSTNAME = local.public_self_signed ? local.public_hostname : ""
+      RMQ_PUBLIC_TAGS     = jsonencode(merge(local.cluster_tags, { Name = "${var.name}-public" }))
+      AWS_REGION          = data.aws_region.current.region
     }
   }
 }

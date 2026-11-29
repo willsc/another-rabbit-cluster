@@ -83,3 +83,26 @@ run "public_single_az_plaintext" {
     error_message = "The cluster example must forward public access and expose the public endpoints while preserving its private endpoint outputs."
   }
 }
+
+run "example_forwards_public_certificate_choice" {
+  command   = plan
+  providers = { aws = aws.target }
+  variables {
+    availability_zones = ["eu-central-1a"]
+    multi_az           = false
+    public_access = {
+      zone_name          = "example.com"
+      certificate_source = "imported"
+      certificate_arn    = "arn:aws:acm:eu-central-1:123456789012:certificate/11111111-2222-3333-4444-555555555555"
+      amqp_cidrs         = ["192.0.2.8/32"]
+    }
+  }
+  assert {
+    condition = (
+      output.public_endpoints.certificate_source == "imported" &&
+      output.public_endpoints.certificate_arn == "arn:aws:acm:eu-central-1:123456789012:certificate/11111111-2222-3333-4444-555555555555" &&
+      output.public_endpoints.amqp_endpoint == "amqps://rmq-prod.example.com:5671"
+    )
+    error_message = "The cluster example must forward the public certificate source and ARN to the module."
+  }
+}

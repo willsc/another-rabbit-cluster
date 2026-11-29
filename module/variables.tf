@@ -186,12 +186,19 @@ variable "tags" {
 }
 
 variable "public_access" {
-  description = "Optional internet-facing endpoints at <name>.<zone_name> in an existing public Route 53 zone. Each listener accepts only its configured IPv4 CIDRs."
+  description = <<-EOT
+    Optional internet-facing endpoints at <name>.<zone_name> in an existing public Route 53 zone. Each listener accepts only its configured IPv4 CIDRs.
+    With TLS, certificate_source selects the certificate the public NLB presents: "acm" requests an Amazon-issued certificate validated through the zone,
+    "self_signed" issues one from the cluster's private CA, and "imported" uses certificate_arn, an existing ACM certificate in the deployment region
+    from any CA, including a self-signed one. Certificate settings are ignored when tls_enabled is false.
+  EOT
   type = object({
-    zone_name        = string
-    amqp_cidrs       = optional(set(string), [])
-    management_cidrs = optional(set(string), [])
-    monitoring_cidrs = optional(set(string), [])
+    zone_name          = string
+    certificate_source = optional(string, "acm")
+    certificate_arn    = optional(string)
+    amqp_cidrs         = optional(set(string), [])
+    management_cidrs   = optional(set(string), [])
+    monitoring_cidrs   = optional(set(string), [])
   })
   default = null
   validation {
@@ -200,5 +207,18 @@ variable "public_access" {
       alltrue([for cidr in setunion(var.public_access.amqp_cidrs, var.public_access.management_cidrs, var.public_access.monitoring_cidrs) : can(cidrnetmask(cidr))])
     )
     error_message = "Supply a lowercase public DNS zone name and valid IPv4 CIDRs for the internet listeners."
+  }
+  validation {
+    condition     = var.public_access == null ? true : contains(["acm", "self_signed", "imported"], var.public_access.certificate_source)
+    error_message = "Set public_access.certificate_source to \"acm\", \"self_signed\" or \"imported\"."
+  }
+  validation {
+    condition     = var.public_access == null ? true : (var.public_access.certificate_source == "imported") == (var.public_access.certificate_arn != null)
+    error_message = "Supply public_access.certificate_arn with certificate_source = \"imported\", and only then."
+  }
+  validation {
+    condition = var.public_access == null ? true : (var.public_access.certificate_arn == null ? true :
+    can(regex("^arn:aws[a-z-]*:acm:[a-z0-9-]+:[0-9]{12}:certificate/[A-Za-z0-9-]+$", var.public_access.certificate_arn)))
+    error_message = "Supply an ACM certificate ARN for public_access.certificate_arn."
   }
 }

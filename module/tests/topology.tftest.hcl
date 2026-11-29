@@ -1,4 +1,7 @@
 mock_provider "aws" {
+  mock_data "aws_region" {
+    defaults = { region = "eu-west-1" }
+  }
   mock_data "aws_availability_zones" {
     defaults = { names = ["eu-west-1a", "eu-west-1b", "eu-west-1c"] }
   }
@@ -228,6 +231,119 @@ run "internet_tls" {
     )
     error_message = "Public entry points must use separate allowlists and provide all monitoring URLs alongside the private services."
   }
+  assert {
+    condition = (
+      output.public_endpoints.certificate_source == "acm" && output.public_endpoints.hostname == "rmq-prod.example.com" &&
+      length(aws_acm_certificate_validation.public) == 1 && length(aws_route53_record.public_validation) == 1 &&
+      length(terraform_data.public_certificate) == 0 && length(aws_cloudwatch_metric_alarm.public_certificate) == 0 &&
+      output.public_endpoints.certificate_secret_arns == null &&
+      length(setintersection(keys(aws_secretsmanager_secret.material), ["public-tls", "public-certificate"])) == 0
+    )
+    error_message = "The default public certificate must remain an ACM-issued, DNS-validated certificate that ACM renews."
+  }
+}
+
+run "internet_self_signed" {
+  command = plan
+  variables {
+    public_access = {
+      zone_name          = "example.com"
+      certificate_source = "self_signed"
+      amqp_cidrs         = ["198.51.100.0/24"]
+    }
+  }
+  assert {
+    condition = (
+      length(terraform_data.public_certificate) == 1 && length(aws_acm_certificate.public) == 0 &&
+      length(aws_acm_certificate_validation.public) == 0 && length(aws_route53_record.public_validation) == 0 &&
+      length(data.aws_secretsmanager_secret_version.public_certificate) == 1 &&
+      alltrue([for listener in values(aws_lb_listener.public) : listener.protocol == "TLS"]) &&
+      aws_route53_record.public[0].name == "rmq-prod.example.com" &&
+      terraform_data.initialize.triggers_replace.public_hostname == "rmq-prod.example.com"
+    )
+    error_message = "Self-signed public TLS must import a cluster-CA certificate instead of requesting and validating one in ACM."
+  }
+  assert {
+    condition = (
+      length(setintersection(keys(aws_secretsmanager_secret.material), ["public-tls", "public-certificate"])) == 2 &&
+      length(setintersection(local.monitoring_secret_keys, ["public-tls", "public-certificate"])) == 0 &&
+      output.public_endpoints.certificate_source == "self_signed" &&
+      aws_cloudwatch_metric_alarm.public_certificate[0].threshold == 30 &&
+      aws_cloudwatch_metric_alarm.public_certificate[0].namespace == "AWS/CertificateManager"
+    )
+    error_message = "The self-signed identity must stay out of host policies and alert before it expires."
+  }
+}
+
+run "internet_imported" {
+  command = plan
+  variables {
+    use_prefixed_ports = true
+    public_access = {
+      zone_name          = "example.com"
+      certificate_source = "imported"
+      certificate_arn    = "arn:aws:acm:eu-west-1:123456789012:certificate/11111111-2222-3333-4444-555555555555"
+      management_cidrs   = ["203.0.113.8/32"]
+    }
+  }
+  assert {
+    condition = (
+      alltrue([for listener in values(aws_lb_listener.public) : listener.certificate_arn == "arn:aws:acm:eu-west-1:123456789012:certificate/11111111-2222-3333-4444-555555555555"]) &&
+      length(aws_acm_certificate.public) == 0 && length(terraform_data.public_certificate) == 0 &&
+      length(aws_route53_record.public_validation) == 0 && length(data.aws_secretsmanager_secret_version.public_certificate) == 0 &&
+      output.public_endpoints.certificate_arn == "arn:aws:acm:eu-west-1:123456789012:certificate/11111111-2222-3333-4444-555555555555" &&
+      aws_cloudwatch_metric_alarm.public_certificate[0].dimensions.CertificateArn == output.public_endpoints.certificate_arn &&
+      output.public_endpoints.ui_url == "https://rmq-prod.example.com:1443"
+    )
+    error_message = "An imported certificate must be presented by every public listener without requesting a new one."
+  }
+}
+
+run "imported_certificate_in_other_region" {
+  command = plan
+  variables {
+    public_access = {
+      zone_name          = "example.com"
+      certificate_source = "imported"
+      certificate_arn    = "arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-3333-4444-555555555555"
+    }
+  }
+  expect_failures = [aws_lb_listener.public]
+}
+
+run "imported_without_arn" {
+  command = plan
+  variables {
+    public_access = { zone_name = "example.com", certificate_source = "imported" }
+  }
+  expect_failures = [var.public_access]
+}
+
+run "arn_without_imported_source" {
+  command = plan
+  variables {
+    public_access = {
+      zone_name       = "example.com"
+      certificate_arn = "arn:aws:acm:eu-west-1:123456789012:certificate/11111111-2222-3333-4444-555555555555"
+    }
+  }
+  expect_failures = [var.public_access]
+}
+
+run "unknown_certificate_source" {
+  command = plan
+  variables {
+    public_access = { zone_name = "example.com", certificate_source = "letsencrypt" }
+  }
+  expect_failures = [var.public_access]
+}
+
+run "malformed_certificate_arn" {
+  command = plan
+  variables {
+    public_access = { zone_name = "example.com", certificate_source = "imported", certificate_arn = "arn:aws:iam::123456789012:server-certificate/rmq" }
+  }
+  expect_failures = [var.public_access]
 }
 
 run "invalid_public_cidr" {
@@ -244,14 +360,17 @@ run "public_monitoring_only" {
     tls_enabled = false
     multi_az    = false
     public_access = {
-      zone_name        = "example.com"
-      monitoring_cidrs = ["192.0.2.12/32"]
+      zone_name          = "example.com"
+      certificate_source = "self_signed"
+      monitoring_cidrs   = ["192.0.2.12/32"]
     }
   }
   assert {
     condition = (
       toset(keys(aws_vpc_security_group_ingress_rule.public_client)) == toset(["grafana-192.0.2.12/32", "prometheus-192.0.2.12/32"]) &&
       length(aws_acm_certificate.public) == 0 && length(aws_acm_certificate_validation.public) == 0 &&
+      length(terraform_data.public_certificate) == 0 && output.public_endpoints.certificate_source == null &&
+      !contains(keys(aws_secretsmanager_secret.material), "public-tls") &&
       alltrue([for listener in values(aws_lb_listener.public) : listener.protocol == "TCP"]) &&
       aws_lb_target_group.public["prometheus"].health_check[0].protocol == "HTTP" &&
       local.public_backend_ports["grafana"].role == "test" && local.public_backend_ports["amqp"].role == "broker"
